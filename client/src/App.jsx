@@ -54,12 +54,24 @@ function AuthPage({ mode }) {
 }
 function Dashboard() {
   const [url, setUrl] = useState(''); const [rights, setRights] = useState(false);
+  const [file, setFile] = useState(null); const [pct, setPct] = useState(0); const [tab, setTab] = useState('upload');
   const [jobs, setJobs] = useState([]); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const load = () => api('/api/jobs').then(setJobs).catch(() => {});
   useEffect(() => { load(); const t = setInterval(load, 4000); return () => clearInterval(t); }, []);
   const go = async e => {
     e.preventDefault(); setErr(''); setBusy(true);
     try { await api('/api/jobs', { url, rights }); setUrl(''); load(); } catch (x) { setErr(x.message); } setBusy(false);
+  };
+  const send = e => {
+    e.preventDefault(); setErr('');
+    if (!file) return setErr('Choose a video file first.');
+    const fd = new FormData(); fd.append('rights', 'true'); fd.append('video', file);
+    const x = new XMLHttpRequest(); setBusy(true); setPct(0);
+    x.open('POST', API + '/api/jobs/upload'); x.setRequestHeader('Authorization', 'Bearer ' + tok());
+    x.upload.onprogress = ev => ev.lengthComputable && setPct(Math.round(ev.loaded / ev.total * 100));
+    x.onload = () => { setBusy(false); if (x.status === 200) { setFile(null); load(); } else { try { setErr(JSON.parse(x.responseText).error); } catch { setErr('Upload failed.'); } } };
+    x.onerror = () => { setBusy(false); setErr('Upload failed. Check your connection and try again.'); };
+    x.send(fd);
   };
   const share = async c => {
     const link = `${API}/files/${c.file}`;
@@ -72,16 +84,23 @@ function Dashboard() {
   };
   return (<div className="dash" style={{ '--glow': COLORS[1] }}>
     <header><b>ClipForge</b><span>{localStorage.getItem('cf_name')} <button onClick={() => { localStorage.clear(); location.href = '/login'; }}>Sign out</button></span></header>
-    <form className="card wide" onSubmit={go}>
-      <h1>Paste a YouTube link</h1><p className="sub">Gemini finds the best moments and cuts them into vertical shorts.</p>
-      <input type="url" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" required/>
+    <form className="card wide" onSubmit={tab === 'upload' ? send : go}>
+      <h1>Make shorts from a video</h1><p className="sub">Gemini finds the best moments and cuts them into vertical shorts.</p>
+      <div className="tabs"><button type="button" className={tab === 'upload' ? 'act' : ''} onClick={() => setTab('upload')}>Upload video</button>
+        <button type="button" className={tab === 'link' ? 'act' : ''} onClick={() => setTab('link')}>YouTube link</button></div>
+      {tab === 'upload' ? <label className="drop">
+        <input type="file" accept="video/*" onChange={e => setFile(e.target.files[0] || null)}/>
+        {file ? file.name : 'Choose a video file (up to 500 MB)'}</label>
+      : <input type="url" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" required/>}
+      {tab === 'link' && <p className="sub">Links only work for videos with captions and may be blocked by YouTube. Uploading is more reliable.</p>}
       <label className="chk"><input type="checkbox" checked={rights} onChange={e => setRights(e.target.checked)}/> I own this video or have permission to make clips from it</label>
+      {busy && tab === 'upload' && <div className="bar"><i style={{ width: pct + '%' }}/></div>}
       {err && <p className="err" role="alert">{err}</p>}
-      <button className="primary" disabled={busy || !rights}>Generate shorts</button>
+      <button className="primary" disabled={busy || !rights}>{busy && tab === 'upload' ? `Uploading ${pct}%` : 'Generate shorts'}</button>
     </form>
     {jobs.length === 0 && <p className="sub c">Your shorts will appear here.</p>}
     {jobs.map(j => (<section key={j._id} className="job">
-      <p className="u">{j.url} <em className={j.status}>{j.status === 'processing' || j.status === 'queued' ? 'Working…' : j.status === 'done' ? 'Ready' : 'Failed'}</em></p>
+      <p className="u">{j.fileName || j.url} <em className={j.status}>{j.status === 'processing' || j.status === 'queued' ? 'Working…' : j.status === 'done' ? 'Ready' : 'Failed'}</em></p>
       {j.error && <p className="err">{j.error}</p>}
       <div className="grid">{j.clips.map(c => (<figure key={c.file}>
         <video src={`${API}/files/${c.file}`} controls playsInline preload="metadata"/>

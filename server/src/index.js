@@ -11,6 +11,8 @@ import fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleAIFileManager, FileState } from '@google/generative-ai/server';
+import multer from 'multer';
 const run = promisify(execFile);
 const { JWT_SECRET, CLIENT_URL, MONGODB_URI, PORT = 10000 } = process.env;
 const OUT = '/tmp/clips'; fs.mkdirSync(OUT, { recursive: true });
@@ -19,8 +21,11 @@ const User = mongoose.model('User', new mongoose.Schema({
   name: String, email: { type: String, unique: true, lowercase: true }, password: String }, { timestamps: true }));
 const Job = mongoose.model('Job', new mongoose.Schema({
   user: { type: mongoose.Types.ObjectId, index: true }, url: String, status: { type: String, default: 'queued' },
-  error: String, clips: [{ title: String, file: String }] }, { timestamps: true }));
+  error: String, source: { type: String, default: 'link' }, fileName: String, clips: [{ title: String, file: String }] }, { timestamps: true }));
 
+const UP = '/tmp/uploads'; fs.mkdirSync(UP, { recursive: true });
+const upload = multer({ dest: UP, limits: { fileSize: 500 * 1024 * 1024 },
+  fileFilter: (_, f, cb) => cb(f.mimetype.startsWith('video/') ? null : new Error('Upload a video file (MP4, MOV, WebM).'), f.mimetype.startsWith('video/')) });
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: false }));
@@ -61,32 +66,66 @@ app.post('/api/jobs', auth, async (req, res) => {
   process_(job).catch(() => {});
   res.json(job);
 });
+app.post('/api/jobs/upload', auth, (req, res) => upload.single('video')(req, res, async err => {
+  const drop = () => req.file && fs.rmSync(req.file.path, { force: true });
+  if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'Video is over 500 MB.' : err.message });
+  if (!req.file) return res.status(400).json({ error: 'Choose a video file to upload.' });
+  if (req.body.rights !== 'true') { drop(); return res.status(400).json({ error: 'Confirm you own this video or have permission to use it.' }); }
+  if (await Job.countDocuments({ user: req.uid, status: { $in: ['queued', 'processing'] } }) >= 2) {
+    drop(); return res.status(429).json({ error: 'Two videos are already processing. Wait for one to finish.' }); }
+  const job = await Job.create({ user: req.uid, source: 'upload', url: '', fileName: req.file.originalname.slice(0, 120) });
+  fs.mkdirSync(`${OUT}/${job.id}`, { recursive: true });
+  fs.renameSync(req.file.path, `${OUT}/${job.id}/src.mp4`);
+  process_(job).catch(() => {});
+  res.json(job);
+}));
 app.get('/api/jobs', auth, async (req, res) =>
   res.json(await Job.find({ user: req.uid }).sort('-createdAt').limit(30)));
 
 const vttText = s => s.split('\n').filter(l => l && !/-->|^WEBVTT|^Kind|^Language/.test(l)).join(' ').replace(/<[^>]+>/g, '');
+const PROMPT = 'Pick up to 4 non-overlapping segments of 20-59 seconds that work as standalone viral shorts (strong hook, complete thought, starts at the beginning of a sentence). Return JSON: [{"title":string,"start":seconds,"end":seconds}].';
+async function pickFromAudio(dir) {
+  await run('ffmpeg', ['-y', '-i', `${dir}/src.mp4`, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', `${dir}/a.mp3`], { timeout: 300e3 });
+  const fm = new GoogleAIFileManager(process.env.GEMINI_API_KEY);
+  const up = await fm.uploadFile(`${dir}/a.mp3`, { mimeType: 'audio/mp3' });
+  let f = up.file;
+  for (let i = 0; i < 40 && f.state === FileState.PROCESSING; i++) { await new Promise(r => setTimeout(r, 3000)); f = await fm.getFile(f.name); }
+  if (f.state !== FileState.ACTIVE) throw new Error('Gemini could not process the audio.');
+  const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: 'gemini-2.0-flash', generationConfig: { responseMimeType: 'application/json' } });
+  const r = await model.generateContent([{ fileData: { mimeType: f.mimeType, fileUri: f.uri } }, { text: 'Listen to this audio. ' + PROMPT }]);
+  fm.deleteFile(f.name).catch(() => {});
+  return JSON.parse(r.response.text());
+}
+async function pickFromCaptions(dir) {
+  const vtt = fs.readdirSync(dir).find(f => f.endsWith('.vtt'));
+  const lines = vtt ? fs.readFileSync(`${dir}/${vtt}`, 'utf8').split('\n\n').map(b => {
+    const m = b.match(/(\d\d):(\d\d):(\d\d)\.\d+ -->/); return m ? `[${+m[1] * 3600 + +m[2] * 60 + +m[3]}s] ${vttText(b)}` : '';
+  }).filter(Boolean).join('\n').slice(0, 60000) : '';
+  if (!lines) throw new Error('This video has no captions. Upload the video file instead.');
+  const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: 'gemini-2.0-flash', generationConfig: { responseMimeType: 'application/json' } });
+  return JSON.parse((await model.generateContent(`${PROMPT}\n${lines}`)).response.text());
+}
 async function process_(job) {
   const dir = `${OUT}/${job.id}`; fs.mkdirSync(dir, { recursive: true });
   try {
     job.status = 'processing'; await job.save();
-    await run('yt-dlp', ['-f', 'mp4[height<=720]/best[height<=720]', '--write-auto-subs', '--sub-langs', 'en.*', '--sub-format', 'vtt',
-      '--max-filesize', '500M', '--match-filter', 'duration<3600', '-o', `${dir}/src.%(ext)s`, job.url], { timeout: 600e3 });
-    const vtt = fs.readdirSync(dir).find(f => f.endsWith('.vtt'));
-    const lines = vtt ? fs.readFileSync(`${dir}/${vtt}`, 'utf8').split('\n\n').map(b => {
-      const m = b.match(/(\d\d):(\d\d):(\d\d)\.\d+ -->/); return m ? `[${+m[1] * 3600 + +m[2] * 60 + +m[3]}s] ${vttText(b)}` : '';
-    }).filter(Boolean).join('\n').slice(0, 60000) : '';
-    if (!lines) throw new Error('This video has no captions to analyse.');
-    const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({
-      model: 'gemini-2.0-flash', generationConfig: { responseMimeType: 'application/json' } });
-    const r = await model.generateContent(`From this timestamped transcript pick up to 4 non-overlapping segments of 20-59 seconds that work as standalone viral shorts (strong hook, complete thought). Return JSON: [{"title":string,"start":seconds,"end":seconds}].\n${lines}`);
-    const picks = JSON.parse(r.response.text()).filter(c => c.end - c.start >= 10 && c.end - c.start <= 60).slice(0, 4);
+    let raw;
+    if (job.source === 'upload') raw = await pickFromAudio(dir);
+    else {
+      try {
+        await run('yt-dlp', ['-f', 'mp4[height<=720]/best[height<=720]', '--write-auto-subs', '--sub-langs', 'en.*', '--sub-format', 'vtt',
+          '--max-filesize', '500M', '--match-filter', 'duration<3600', '-o', `${dir}/src.%(ext)s`, job.url], { timeout: 600e3 });
+      } catch (e) { throw new Error('YouTube blocked the download from our server. Upload the video file instead.'); }
+      raw = await pickFromCaptions(dir);
+    }
+    const picks = raw.filter(c => c.end - c.start >= 10 && c.end - c.start <= 60).slice(0, 4);
     for (const [i, c] of picks.entries()) {
       const file = `${job.id}/clip${i + 1}.mp4`;
       await run('ffmpeg', ['-y', '-ss', String(c.start), '-to', String(c.end), '-i', `${dir}/src.mp4`,
         '-vf', 'crop=ih*9/16:ih,scale=720:1280', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', `${OUT}/${file}`], { timeout: 300e3 });
       job.clips.push({ title: String(c.title).slice(0, 100), file }); await job.save();
     }
-    fs.rmSync(`${dir}/src.mp4`, { force: true });
+    for (const f of ['src.mp4', 'a.mp3']) fs.rmSync(`${dir}/${f}`, { force: true });
     job.status = picks.length ? 'done' : 'failed'; if (!picks.length) job.error = 'No suitable clips found.';
   } catch (e) { job.status = 'failed'; job.error = String(e.message).slice(0, 200); }
   await job.save();

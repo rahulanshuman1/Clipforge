@@ -22,3 +22,8 @@ header button,.btn{background:#ffffff14;color:#fff;border:0;border-radius:8px;pa
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
 figure{margin:0;display:flex;flex-direction:column;gap:8px}video{width:100%;aspect-ratio:9/16;background:#000;border-radius:14px}figcaption{font-size:.8rem}
 @media(prefers-reduced-motion:reduce){.beam{animation:none}*{transition:none!important}}
+
+.tabs button{border:0;background:none;color:#8ea3ad;padding:9px;border-radius:9px;font:inherit;font-size:.85rem;cursor:pointer}.tabs button.act{background:#ffffff14;color:#fff}
+.drop{border:1.5px dashed #ffffff30;border-radius:12px;padding:28px;text-align:center;cursor:pointer;font-weight:400;font-size:.85rem;color:#8ea3ad}
+.drop input{position:absolute;width:1px;height:1px;opacity:0}.drop:focus-within{outline:2px solid var(--glow)}
+.bar{height:6px;border-radius:9px;background:#ffffff14;overflow:hidden}.bar i{display:block;height:100%;background:var(--glow);transition:width .2s}
