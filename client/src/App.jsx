@@ -2,14 +2,16 @@ import { useState, useEffect } from 'react';
 import { Routes, Route, Navigate, useNavigate, Link } from 'react-router-dom';
 const API = import.meta.env.VITE_API_URL;
 const tok = () => localStorage.getItem('cf_token');
-async function api(path, body) {
-  const r = await fetch(API + path, { method: body ? 'POST' : 'GET',
+async function api(path, body, method) {
+  const r = await fetch(API + path, { method: method || (body ? 'POST' : 'GET'),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok() }, body: body && JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && tok()) { localStorage.removeItem('cf_token'); location.href = '/login'; }
   if (!r.ok) throw new Error(d.error || 'Something went wrong.');
   return d;
 }
+const friendly = e => !e ? '' : /^(Command failed|Error:)/.test(e) || /yt-dlp/.test(e)
+  ? 'YouTube blocked the download from our server. Upload the video file instead.' : e;
 const COLORS = ['#f5a623', '#22d3ee', '#ff4d8d', '#34d399', '#e5e7eb'];
 
 function Lamp() {
@@ -98,15 +100,20 @@ function Dashboard() {
       {err && <p className="err" role="alert">{err}</p>}
       <button className="primary" disabled={busy || !rights}>{busy && tab === 'upload' ? `Uploading ${pct}%` : 'Generate shorts'}</button>
     </form>
+    {jobs.some(j => j.status === 'failed') && <button className="btn clear" onClick={() => api('/api/jobs/failed', null, 'DELETE').then(load)}>Clear failed</button>}
     {jobs.length === 0 && <p className="sub c">Your shorts will appear here.</p>}
-    {jobs.map(j => (<section key={j._id} className="job">
-      <p className="u">{j.fileName || j.url} <em className={j.status}>{j.status === 'processing' || j.status === 'queued' ? 'Working…' : j.status === 'done' ? 'Ready' : 'Failed'}</em></p>
-      {j.error && <p className="err">{j.error}</p>}
+    {jobs.map(j => { const run = j.status === 'processing' || j.status === 'queued';
+      return (<section key={j._id} className={'job ' + j.status}>
+      <div className="jh"><p className="u">{j.fileName || j.url}</p>
+        <span className={'pill ' + j.status}>{run ? 'Working…' : j.status === 'done' ? 'Ready' : 'Failed'}</span>
+        {!run && <button className="x" aria-label="Remove" onClick={() => api('/api/jobs/' + j._id, null, 'DELETE').then(load)}>×</button>}</div>
+      {run && <p className="sub">Finding the best moments. This can take a few minutes.</p>}
+      {j.status === 'failed' && <p className="msg">{friendly(j.error)}</p>}
       <div className="grid">{j.clips.map(c => (<figure key={c.file}>
         <video src={`${API}/files/${c.file}`} controls playsInline preload="metadata"/>
         <figcaption>{c.title}</figcaption>
         <a className="btn" href={`${API}/files/${c.file}`} download>Download</a>
-        <button className="btn" onClick={() => share(c)}>Share</button></figure>))}</div></section>))}
+        <button className="btn" onClick={() => share(c)}>Share</button></figure>))}</div></section>); })}
   </div>);
 }
 export default function App() {

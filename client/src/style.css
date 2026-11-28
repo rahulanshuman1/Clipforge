@@ -27,3 +27,11 @@ figure{margin:0;display:flex;flex-direction:column;gap:8px}video{width:100%;aspe
 .drop{border:1.5px dashed #ffffff30;border-radius:12px;padding:28px;text-align:center;cursor:pointer;font-weight:400;font-size:.85rem;color:#8ea3ad}
 .drop input{position:absolute;width:1px;height:1px;opacity:0}.drop:focus-within{outline:2px solid var(--glow)}
 .bar{height:6px;border-radius:9px;background:#ffffff14;overflow:hidden}.bar i{display:block;height:100%;background:var(--glow);transition:width .2s}
+
+.job{background:#0f171d;border:1px solid #ffffff12;border-radius:16px;padding:16px}.job.failed{border-color:#ff7b8a30}
+.jh{display:flex;align-items:center;gap:10px}.jh .u{flex:1;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e8f1f5}
+.pill{font-size:.72rem;padding:4px 10px;border-radius:99px;background:#ffffff14;white-space:nowrap}
+.pill.done{background:#34d39922;color:#34d399}.pill.failed{background:#ff7b8a22;color:#ff7b8a}.pill.processing,.pill.queued{background:#22d3ee22;color:#22d3ee}
+.x{background:none;border:0;color:#8ea3ad;font-size:1.3rem;cursor:pointer;line-height:1;padding:0 4px}
+.msg{margin:10px 0 0;font-size:.82rem;color:#c9b3b7}.clear{margin:0 0 14px auto;display:block}
+.job .grid{margin-top:12px}.job .grid:empty{display:none}

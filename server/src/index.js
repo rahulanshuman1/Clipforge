@@ -79,6 +79,17 @@ app.post('/api/jobs/upload', auth, (req, res) => upload.single('video')(req, res
   process_(job).catch(() => {});
   res.json(job);
 }));
+app.delete('/api/jobs/failed', auth, async (req, res) => {
+  const bad = await Job.find({ user: req.uid, status: 'failed' });
+  bad.forEach(j => fs.rmSync(`${OUT}/${j.id}`, { recursive: true, force: true }));
+  await Job.deleteMany({ user: req.uid, status: 'failed' }); res.json({ ok: true });
+});
+app.delete('/api/jobs/:id', auth, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid job.' });
+  const j = await Job.findOneAndDelete({ _id: req.params.id, user: req.uid });
+  if (j) fs.rmSync(`${OUT}/${j.id}`, { recursive: true, force: true });
+  res.json({ ok: true });
+});
 app.get('/api/jobs', auth, async (req, res) =>
   res.json(await Job.find({ user: req.uid }).sort('-createdAt').limit(30)));
 
@@ -127,7 +138,9 @@ async function process_(job) {
     }
     for (const f of ['src.mp4', 'a.mp3']) fs.rmSync(`${dir}/${f}`, { force: true });
     job.status = picks.length ? 'done' : 'failed'; if (!picks.length) job.error = 'No suitable clips found.';
-  } catch (e) { job.status = 'failed'; job.error = String(e.message).slice(0, 200); }
+  } catch (e) { console.error('job failed', job.id, e.message);
+    const known = /^(YouTube blocked|This video has no captions|Gemini could not)/.test(e.message);
+    job.status = 'failed'; job.error = known ? e.message : 'We could not make shorts from this video. Try a different video or upload it again.'; }
   await job.save();
 }
 mongoose.connect(MONGODB_URI).then(() => app.listen(PORT, () => console.log('API on', PORT)));
